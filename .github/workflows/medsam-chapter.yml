@@ -1,0 +1,69 @@
+name: Check the chapter CT example
+
+on:
+  push:
+    branches: [chapter-protocol]
+    paths:
+      - 'chapter-demo/**'
+      - '.github/workflows/medsam-chapter.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-ct:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: chapter-demo
+    env:
+      MPLBACKEND: Agg
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - name: Check windowing, review and spatial export
+        run: |
+          python -m pip install -r requirements.txt
+          python check_example.py
+      - name: Prepare the three prompted slices
+        run: python workflow.py prepare --ct data/synthetic_ct.nii --boxes data/boxes.csv --out inputs
+      - uses: actions/checkout@v4
+        with:
+          repository: bowang-lab/MedSAM
+          ref: d71e8a1a99ad751840a22a7fa3ecfb4166fb1488
+          path: chapter-demo/MedSAM
+          persist-credentials: false
+      - name: Install CPU PyTorch
+        run: python -m pip install torch==2.0.1 torchvision==0.15.2 --index-url https://download.pytorch.org/whl/cpu
+      - name: Retrieve and verify the authors' checkpoint
+        run: |
+          curl --fail --location --retry 2 --connect-timeout 30 --max-time 300 'https://zenodo.org/records/10689643/files/medsam_vit_b.pth?download=1' -o medsam_vit_b.pth
+          echo '3bb6db55bd0c9ca30b61248bca72f8d6  medsam_vit_b.pth' | md5sum --check
+      - name: Run upstream MedSAM on the synthetic inputs
+        run: python workflow.py infer --inputs inputs --medsam MedSAM --checkpoint medsam_vit_b.pth --out masks --device cpu
+      - name: Report the masks for visual review
+        run: |
+          python - <<'PY'
+          import glob
+          import numpy as np
+          from PIL import Image
+          paths = sorted(glob.glob("masks/seg_ct_z*.png"))
+          assert len(paths) == 3
+          for p in paths:
+              with Image.open(p) as image:
+                  a = np.array(image)
+              assert a.shape == (72, 96) and np.isin(a, [0, 1]).all()
+              print(p, int(np.count_nonzero(a)), "foreground pixels")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: synthetic-ct-model-output
+          path: chapter-demo/masks/
+          retention-days: 7
